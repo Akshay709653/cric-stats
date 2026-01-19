@@ -1,0 +1,29 @@
+{
+  "name": "cric-stats",
+  "version": "1.0.0",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "dev": "nodemon app.js",
+    "db": "npx prisma db push",
+    "reset": "rm -f dev.db && npx prisma db push",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "",
+  "dependencies": {
+    "@prisma/client": "^7.2.0",
+    "better-sqlite3": "^12.6.0",
+    "ejs": "^3.1.10",
+    "express": "^5.2.1",
+    "prisma": "^7.2.0"
+  },
+  "devDependencies": {
+    "autoprefixer": "^10.4.23",
+    "nodemon": "^3.1.11",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^4.1.18"
+  }
+}

@@ -1,0 +1,341 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+
+////////////////////////////////////////////////////////////////////////
+// CORE ENTITIES
+////////////////////////////////////////////////////////////////////////
+
+model Competition {
+  id           Int      @id @default(autoincrement())
+  code         String   @unique
+  name         String
+  format       String?
+  category     String?
+  gender       String?
+  ballsPerOver Int      @default(6)
+  
+  seasons      Season[]
+}
+
+model Season {
+  id            Int @id @default(autoincrement())
+  year          Int
+  competitionId Int
+  competition   Competition @relation(fields: [competitionId], references: [id])
+  matches       Match[]
+  seasonTeams   SeasonTeam[]
+  awards        Award[]
+}
+
+model Team {
+  id              Int @id @default(autoincrement())
+  name            String 
+  shortName       String 
+  teamType        String?
+  gender          String?
+  
+  seasonTeams      SeasonTeam[]
+  matchPlayers     MatchPlayer[]
+  deliveries       Delivery[]
+  inningsSummaries InningsSummary[]
+  matchesAsTeam1   Match[] @relation("team1")
+  matchesAsTeam2   Match[] @relation("team2")
+  @@unique([name, shortName, gender])
+  @@index([shortName])
+}
+
+model Venue {
+  id      Int @id @default(autoincrement())
+  name    String
+  city    String?
+  matches Match[]
+}
+
+
+////////////////////////////////////////////////////////////////////////
+// RELATION MODELS
+////////////////////////////////////////////////////////////////////////
+
+model SeasonTeam {
+  id        Int @id @default(autoincrement())
+  seasonId  Int
+  teamId    Int
+  captainId Int?
+  
+  @@unique([seasonId, teamId])  
+  season  Season @relation(fields: [seasonId], references: [id])
+  team    Team   @relation(fields: [teamId], references: [id])
+  captain Player? @relation("SeasonTeamCaptain", fields: [captainId], references: [id])
+  
+  @@index([captainId]) 
+}
+
+model MatchPlayer {
+  id       Int @id @default(autoincrement())
+  matchId  Int
+  teamId   Int
+  playerId Int
+  
+  @@unique([matchId, teamId, playerId])  
+  match  Match  @relation(fields: [matchId], references: [id])
+  team   Team   @relation(fields: [teamId], references: [id])
+  player Player @relation(fields: [playerId], references: [id])
+}
+
+
+////////////////////////////////////////////////////////////////////////
+// PLAYER SYSTEM
+////////////////////////////////////////////////////////////////////////
+
+model Player {
+  id                 Int      @id @default(autoincrement())
+  name               String   
+  country            String?  
+  role               String?  
+  battingStyle       String?  
+  bowlingStyle       String?  
+  keyCricinfo        String?  @unique  
+  registryId         String?  @unique 
+  status             String?  
+  dead               Boolean  @default(false)
+
+  // Batting 
+  deliveriesAsBatter     Delivery[]     @relation("batter")
+  deliveriesAsNonStriker Delivery[]     @relation("nonStriker") 
+  
+  // Bowling
+  deliveriesAsBowler     Delivery[]     @relation("bowler")
+  
+  // Wickets 
+  wicketsOut             Wicket[]       @relation("WicketPlayerOut")  
+  wicketsBowled          Wicket[]       @relation("WicketBowler")    
+  fieldedWickets         WicketFielder[]            
+  
+  // Participation & Leadership
+  matchPlayers           MatchPlayer[]
+  captainOf              SeasonTeam[]    @relation("SeasonTeamCaptain")
+  awards                 Award[]
+  
+  // Name Variants
+  aliases                PlayerAlias[]
+
+  @@map("Player")
+  @@index([keyCricinfo])
+  @@index([registryId])
+  @@index([country])
+}
+
+model PlayerAlias {
+  id       Int    @id @default(autoincrement())
+  playerId Int
+  alias    String 
+  
+  player   Player @relation(fields: [playerId], references: [id])
+  @@unique([playerId, alias])
+}
+
+
+////////////////////////////////////////////////////////////////////////
+// MATCH SYSTEM
+////////////////////////////////////////////////////////////////////////
+
+enum MatchStatus {
+  // ✅ Completed matches (final result)
+  completed        // Normal win/loss
+  tie             // Regular tie (no superover)
+  
+  // ❌ No result matches
+  cancelled       // Fully cancelled (no play)
+  abandoned       // Started but abandoned (rain/bad light)
+  rain_abandoned  // Specific rain abandonment
+  no_result       // Technical no-result (D/L issues)
+  
+  // ⏳ Scheduled/Live (for your LIVE routes)
+  scheduled       // Not started
+  live            // In progress
+  interrupted     // Temporary stop (rain/dinner)
+  delayed         // Start delayed
+  
+  // 🏆 Special results
+  superover_tie   // Superover ended in tie
+}
+
+enum MatchMethod {
+  normal           // Regular match completion
+  DLS              // Duckworth-Lewis-Stern method
+  superover        // Super Over decided
+  superover_tie    // Super Over tied (boundary count)
+  boundary_count   // Direct boundary countback
+}
+
+model Match {
+  id           Int @id @default(autoincrement())
+  seasonId     Int
+  team1Id      Int
+  team2Id      Int
+  venueId      Int?
+
+  season       Season @relation(fields: [seasonId], references: [id])
+  team1        Team   @relation("team1", fields: [team1Id], references: [id])
+  team2        Team   @relation("team2", fields: [team2Id], references: [id])
+  venue        Venue? @relation(fields: [venueId], references: [id])
+
+  matchNumber  Int?
+  date         DateTime?
+  status       String?  
+  method       String?  // method (D/L, superover)
+  stage        String?
+  
+  tossWinnerId    Int?    
+  tossDecision    String?  
+  winnerTeamId    Int?    
+  winByRuns       Int?   
+  winByWickets    Int?    
+  ballsPerOver    Int?    
+  
+  matchPlayers MatchPlayer[]
+  deliveries   Delivery[]
+  wickets      Wicket[]
+  innings      InningsSummary[]
+  officials    MatchOfficial[]
+  awards       Award[]
+  
+  @@unique([seasonId, stage, date, team1Id, team2Id])
+}
+
+
+////////////////////////////////////////////////////////////////////////
+// DELIVERY & WICKET SYSTEM
+////////////////////////////////////////////////////////////////////////
+
+model ExtrasType {
+  id         Int @id @default(autoincrement())
+  name       String @unique
+  isLegal    Boolean @default(true)
+  deliveries Delivery[]
+}
+
+model Delivery {
+  id             Int @id @default(autoincrement())
+  matchId        Int
+  matchInning    Int
+  teamId         Int
+  teamInning     Int
+  over           Int
+  legalBall      Int? 
+  ball           Int
+  batterId       Int?
+  nonStrikerId   Int? 
+  bowlerId       Int?
+  extrasTypeId   Int?
+
+  match          Match @relation(fields: [matchId], references: [id])
+  team           Team @relation(fields: [teamId], references: [id])
+  batter         Player? @relation("batter", fields: [batterId], references: [id])
+  bowler         Player? @relation("bowler", fields: [bowlerId], references: [id])
+  nonStriker     Player? @relation("nonStriker", fields: [nonStrikerId], references: [id])  
+  extrasType     ExtrasType? @relation(fields: [extrasTypeId], references: [id])
+
+  runsBatter     Int @default(0)
+  runsExtras     Int @default(0)
+  legalDelivery  Boolean @default(true)  
+  isWicket       Boolean @default(false)  
+
+  wicket         Wicket?
+  
+  @@unique([matchId, matchInning, teamId, teamInning, over, ball])
+  @@index([matchId, matchInning, over])        
+  @@map("Delivery")                     
+}
+
+model Wicket {
+  id          Int @id @default(autoincrement())
+  deliveryId  Int @unique
+  matchId     Int
+  playerOutId Int
+  bowlerId    Int?
+  kind        String?
+
+  delivery  Delivery @relation(fields: [deliveryId], references: [id])
+  match     Match    @relation(fields: [matchId], references: [id])
+  playerOut Player  @relation("WicketPlayerOut", fields: [playerOutId], references: [id])
+  bowler    Player? @relation("WicketBowler", fields: [bowlerId], references: [id])
+  fielders  WicketFielder[]
+}
+
+model WicketFielder {
+  id        Int @id @default(autoincrement())
+  wicketId  Int
+  fielderId Int
+
+  wicket  Wicket @relation(fields: [wicketId], references: [id])
+  fielder Player @relation(fields: [fielderId], references: [id])
+  @@unique([wicketId, fielderId])
+}
+
+
+////////////////////////////////////////////////////////////////////////
+// INNINGS & AWARDS
+////////////////////////////////////////////////////////////////////////
+
+model InningsSummary {
+  id             Int @id @default(autoincrement())
+  matchId        Int
+  matchInning    Int
+  teamId         Int
+  teamInning     Int
+  runs           Int
+  wickets        Int
+  overs          String? 
+  targetRuns     Int?  
+  targetOvers    Int?  
+  
+  isSuperOver     Boolean @default(false)
+  superOverNumber Int?       // 1, 2, 3...
+
+  match Match @relation(fields: [matchId], references: [id])
+  team  Team @relation(fields: [teamId], references: [id])
+  
+  @@unique([matchId, matchInning, teamInning, isSuperOver, superOverNumber])
+}
+
+model Award {
+  id       Int @id @default(autoincrement())
+  matchId  Int?
+  seasonId Int?
+  playerId Int?
+  type     String?
+
+  match  Match?  @relation(fields: [matchId], references: [id])
+  season Season? @relation(fields: [seasonId], references: [id])
+  player Player? @relation(fields: [playerId], references: [id])
+  @@unique([matchId, playerId, type])
+}
+
+
+////////////////////////////////////////////////////////////////////////
+// OFFICIALS
+////////////////////////////////////////////////////////////////////////
+
+model Official {
+  id      Int @id @default(autoincrement())
+  name    String
+  matches MatchOfficial[]
+}
+
+model MatchOfficial {
+  id         Int @id @default(autoincrement())
+  matchId    Int
+  officialId Int
+  role       String
+
+  match    Match    @relation(fields: [matchId], references: [id])
+  official Official @relation(fields: [officialId], references: [id])
+  @@unique([matchId, officialId, role])
+}

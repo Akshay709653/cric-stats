@@ -1,0 +1,45 @@
+{
+  "meta": {
+    "data_version": "1.0.0",
+    "created": "2026-01-08",
+    "revision": 1
+  },
+  "info": {
+    "balls_per_over": 6,
+    "city": "Bangalore",
+    "dates": ["2012-04-25"],
+    "event": {
+      "match_number": 34,
+      "name": "Indian Premier League"
+    },
+    "gender": "male",
+    "match_type": "T20",
+    "officials": {
+      "umpires": [],
+      "tv_umpires": [],
+      "reserve_umpires": [],
+      "match_referees": []
+    },
+    "outcome": {
+        "result": "no result",
+        "reason": "rain"
+    },
+    "overs": null,
+    "player_of_match": null,
+    "players": {},
+    "registry": {
+        "people": {}
+    },
+    "season": 2012,
+    "team_type": "club",
+    "teams": [
+      "Royal Challengers Bangalore",
+      "Chennai Super Kings"
+      ],
+    "toss": {
+      "decision": "no toss"
+    },
+    "venue": "M Chinnaswamy Stadium"
+  },
+    "innings": []
+  }

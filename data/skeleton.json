@@ -1,0 +1,181 @@
+{
+  "meta": {
+    "data_version": "1.1.0",
+    "created": "2023-05-29",
+    "revision": 2
+  },
+  "info": {
+    "balls_per_over": number,
+    "city": "string",
+    "dates": ["YYYY-MM-DD"],
+    "event": {
+      "name": "string",
+      "stage": "string"
+    },
+    "gender": "string",
+    "match_type": "T20",
+    "officials": {
+    "match_referees": ["string" ],
+    "reserve_umpires": ["string"],
+    "tv_umpires": ["string"],
+    "umpires": ["string"]
+    },
+    "outcome": {
+      "winner": "string",
+      "by": { "wickets": number,
+          "runs" : number
+      },
+      "method": "string" // D/L
+    },
+    "overs": number,
+    "player_of_match": ["string"],
+    "players": {
+      "Team Name": ["string"]
+    },
+    "registry": {
+      "people": {
+      "Name": ["string"]
+      }
+    },
+    "season": "string",
+    "team_type": "string",
+   "teams": ["string", "string"],
+"toss": {
+      "decision": "string",
+      "winner": "string"
+    },
+    "venue": "string"
+  },
+  "innings": [
+    {
+      "team": "string",
+      "overs": [
+        {
+          "over": 0,
+          "deliveries": [
+            {
+              "batter": "WP Saha",
+              "bowler": "DL Chahar",
+              "non_striker": "Shubman Gill",
+              "runs": {
+                "batter": 0,
+                "extras": 0,
+                "total": 0
+              }
+            },
+            {
+              "batter": "Shubman Gill",
+              "bowler": "RA Jadeja",
+              "non_striker": "WP Saha",
+              "runs": {
+                "batter": 0,
+                "extras": 0,
+                "total": 0
+              },
+              "wickets": [
+                {
+                  "player_out": "Shubman Gill",
+                  "fielders": [
+                    {
+                      "name": "MS Dhoni"
+                    }
+                  ],
+                  "kind": "stumped"
+                }
+              ]
+            }
+            {
+              "batter": "B Sai Sudharsan",
+              "bowler": "M Pathirana",
+              "extras": {
+                "wides": 1
+              },
+              "non_striker": "WP Saha",
+              "runs": {
+                "batter": 0,
+                "extras": 1,
+                "total": 1
+              }
+            },
+            {
+              "batter": "WP Saha",
+              "bowler": "DL Chahar",
+              "non_striker": "B Sai Sudharsan",
+              "runs": {
+                "batter": 0,
+                "extras": 0,
+                "total": 0
+              },
+              "wickets": [
+                {
+                  "player_out": "WP Saha",
+                  "fielders": [
+                    {
+                      "name": "MS Dhoni"
+                    }
+                  ],
+                  "kind": "caught"
+                }
+              ]
+            }
+            {
+              "batter": "WP Saha",
+              "bowler": "DL Chahar",
+              "non_striker": "Shubman Gill",
+              "runs": {
+                "batter": 1,
+                "extras": 0,
+                "total": 1
+              }
+            },
+            {
+              "batter": "Shubman Gill",
+              "bowler": "DL Chahar",
+              "non_striker": "WP Saha",
+              "runs": {
+                "batter": 1,
+                "extras": 0,
+                "total": 1
+              }
+            }
+          ]
+        },
+        {....},
+        {"over": 19,
+         "deliveries": []
+        }
+    ],
+      "powerplays": [
+        {
+          "from": 0.1,
+          "to": 5.6,
+          "type": "mandatory"
+        }
+      ]
+    },
+    {
+      "team": "string",
+      "overs": [
+        {
+          "over": 0,
+          "deliveries":[]
+        },
+       {
+          "over": 14,
+          "deliveries":[]
+        }
+    ],
+      "powerplays": [
+        {
+          "from": 0.1,
+          "to": 3.6,
+          "type": "mandatory"
+        }
+      ],
+      "target": {
+        "overs": 15,
+        "runs": 171
+      }
+    }
+  ]
+}

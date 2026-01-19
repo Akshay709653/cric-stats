@@ -1,0 +1,801 @@
+#!/usr/bin/env python3
+import os
+import json
+import sqlite3
+import argparse
+import csv
+from pathlib import Path
+from rich.console import Console
+from rich.table import Table
+from collections import defaultdict
+
+console = Console()
+BASE_DIR = Path.cwd() / 'data'
+DB_PATH = './dev.db'
+
+db = sqlite3.connect(DB_PATH, check_same_thread=False)
+db.execute('PRAGMA foreign_keys = ON')
+
+# ==========================
+# GLOBAL STATE (like stageCounter)
+# ==========================
+stage_counter = defaultdict(int)
+
+# ==========================
+# JSON EXTRACTION VARIABLES (per file)
+# ==========================
+def extract_match_vars(json_data):
+    """Extract ALL variables for INSERT/CHECK"""
+    info = json_data.get('info', {})
+    innings = json_data.get('innings', [])
+    
+    # 👈 NEW: DYNAMIC TARGET EXTRACTION (T20/ODI/Test)
+    targets = {}
+    for i, inning in enumerate(innings):
+        inning_num = i + 1
+        target = inning.get('target')
+        if target:
+            targets[inning_num] = {
+                'runs': target.get('runs'),
+                'overs': target.get('overs')
+            }
+    
+    
+    return {
+        # Competition
+        'competition_name': info.get('event', {}).get('name'),
+        'competition_code': make_code(info.get('event', {}).get('name', '')),
+        'match_type': info.get('match_type', '').upper(),
+        'match_number': info.get('event', {}).get('match_number', 1),
+        
+        # Season/Date
+        'season_year': info.get('season') or get_year_from_dates(info.get('dates', [])),
+        'match_date': info.get('dates', [None])[0],
+        
+        # Teams
+        'teams': info.get('teams', []),
+        'team_type': info.get('team_type'),
+        'gender': info.get('gender', 'male').lower(),
+        
+        # Toss
+        'toss_winner': info.get('toss', {}).get('winner'),
+        'toss_decision': info.get('toss', {}).get('decision'),
+        
+        # Outcome
+        'outcome': info.get('outcome', {}),
+        'winner': info.get('outcome', {}).get('winner'),
+        'win_by_runs': info.get('outcome', {}).get('by', {}).get('runs'),
+        'win_by_wickets': info.get('outcome', {}).get('by', {}).get('wickets'),
+        'method': info.get('outcome', {}).get('method'),
+        'result': info.get('outcome', {}).get('result'),
+        'reason': info.get('outcome', {}).get('reason'),
+        
+        # Venue/Officials/POM
+        'venue': info.get('venue'),
+        'city': info.get('city'),
+        'player_of_match': info.get('player_of_match', []),
+        'officials': info.get('officials', {}),
+        
+        # Match config
+        'balls_per_over': info.get('balls_per_over', 6),
+        'overs': info.get('overs'),
+        'event_stage': info.get('event', {}).get('stage'),
+        
+        # Players
+        'players': info.get('players', {}),
+        'registry_people': info.get('registry', {}).get('people', {}),
+        
+        # Innings (raw for later)
+        'innings': json_data.get('innings', []),
+        
+        # 👈 NEW: Targets dictionary {1: null, 2: {'runs': 148, 'overs': 20}}
+        'targets': targets,
+        
+    }
+
+def make_code(name: str) -> str:
+    """Indian Premier League → IPL"""
+    return ''.join(word[0].upper() for word in name.split())
+
+def get_year_from_dates(dates):
+    """'2024-03-22' → 2024"""
+    if dates:
+        return dates[0][:4]
+    return None
+
+# ==========================
+# CLI PARSING (4 files + flags)
+# ==========================
+def parse_cli_files(input_arg: str):
+    """'IPL//336037.json,1254105.json' or 'IPL/[file1,file2]'"""
+    files = []
+    
+    # Multi-file syntax: folder//file1,file2
+    if '//' in input_arg:
+        folder, file_list = input_arg.split('//')
+        files = [BASE_DIR / folder / f.strip() for f in file_list.split(',')]
+    
+    # Bracket syntax: folder/[file1,file2]
+    elif '/[' in input_arg:
+        folder, file_list = input_arg.split('/[')
+        files = [BASE_DIR / folder / f.strip() + '.json' for f in file_list.rstrip(']').split(',')]
+    
+    # Single file
+    elif input_arg.endswith('.json'):
+        files = [BASE_DIR / input_arg]
+    
+    # Folder recursive
+    else:
+        folder_path = BASE_DIR / input_arg
+        files = list(folder_path.rglob('*.json'))
+    
+    return [f for f in files if f.exists()]
+
+# ==========================
+# DB HELPERS
+# ==========================
+def db_get(sql, params=()):
+    """Safe single row fetch"""
+    cur = db.cursor()
+    cur.execute(sql, params)
+    return cur.fetchone()
+
+def db_run(sql, params=()):
+    cur = db.cursor()
+    cur.execute(sql, params)
+    db.commit()
+    return cur.lastrowid
+
+def has_super_over(innings):
+    """Check if ANY innings has super_over = true"""
+    if not innings:
+        return False
+    
+    for inning in innings:
+        # Check if 'super_over' key exists AND is True
+        if inning.get('super_over') == True:
+            return True
+        # Also check innings with 'team' field (your example)
+        if isinstance(inning, dict) and inning.get('super_over') == True:
+            return True
+    return False
+
+# ==========================
+# MAIN (Table 1: Competitions first)
+# ==========================
+def process_competitions(vars_dict, args):
+    code = args.code or vars_dict['competition_code']
+    name = vars_dict['competition_name']
+    format_ = args.format or vars_dict['match_type']  # Avoid keyword conflict
+    gender = vars_dict['gender']
+    category = vars_dict.get('cli_category') or vars_dict['team_type']
+    ballsPerOver = vars_dict['balls_per_over']
+    
+    # FIXED: Check code + name + gender match
+    row = db_get('''
+        SELECT id FROM competition
+        WHERE code = ? AND name = ? AND gender = ?
+    ''', [code, name, gender])
+    
+    if row:
+        console.print(f"🔄 Competition exists: {code} - {name} ({gender}) → ID {row[0]}")
+        return row[0]
+    
+    # Insert (fix: add missing closing ] and ballsPerOver param)
+    comp_id = db_run('''
+        INSERT INTO competition (code, name, format, gender, category, ballsPerOver) 
+        VALUES (?, ?, ?, ?, ?, ?)
+    ''', [code, name, format_, gender, category, ballsPerOver])
+    
+    console.print(f"🏆 NEW Competition: {code} - {name} ({gender})")
+    return comp_id
+    
+def process_seasons(comp_id, season_year, args):
+    """Create Season linked to Competition (id, year, competition_id)"""
+    
+    # Check if season exists for this comp+year
+    row = db_get('''
+        SELECT id FROM Season 
+        WHERE competitionId = ? AND year = ?
+    ''', [comp_id, season_year])
+    
+    if row:
+        console.print(f"  📅 Season exists: {season_year} → ID {row[0]}")
+        return row[0]
+    
+    # Insert new season
+    season_id = db_run('''
+        INSERT INTO Season (competitionId, year) 
+        VALUES (?, ?)
+    ''', [comp_id, season_year])
+    
+    console.print(f"  📅 NEW Season: {season_year} (Comp ID {comp_id}) → ID {season_id}")
+    return season_id
+    
+def process_teams(vars_dict, season_id, args):
+    """Create teams + season_team links (name, shortName, teamType → SeasonTeam)"""
+    teams_raw = vars_dict['teams']  # ["RCB", "KKR"] 
+    gender = vars_dict['gender']
+    team_type = args.team_type or vars_dict['team_type']
+    
+    team_ids = []
+    team_name_map = {}  
+    
+    for i, team_data in enumerate(teams_raw):
+        team_name_raw = team_data
+        
+        # Gender adjustment (like Node.js)
+        team_name = team_name_raw
+        if gender == 'female' and 'women' not in team_name.lower():
+            team_name += ' Women'
+        
+        short_name = make_code(team_name)
+        
+        # Check if team exists
+        row = db_get('SELECT id FROM Team WHERE name = ?', [team_name])
+        if row:
+            team_id = row[0]
+            console.print(f"    🏏 Team exists: {short_name} → ID {team_id}")
+        else:
+            # Insert new team
+            team_id = db_run('''
+                INSERT INTO Team (name, shortName, teamType) 
+                VALUES (?, ?, ?)
+            ''', [team_name, short_name, team_type])
+            console.print(f"    🏏 NEW Team: {short_name} → ID {team_id}")
+        
+        # SeasonTeam link (Table 4) - check exists first
+        season_team_row = db_get('''
+            SELECT id FROM SeasonTeam 
+            WHERE seasonId = ? AND teamId = ?
+        ''', [season_id, team_id])
+        
+        if not season_team_row:
+            db_run('''
+                INSERT INTO SeasonTeam (seasonId, teamId) 
+                VALUES (?, ?)
+            ''', [season_id, team_id])
+            console.print(f"      🔗 SeasonTeam linked: Season {season_id} ↔ Team {team_id}")
+        
+        team_ids.append(team_id)
+        team_name_map[team_name_raw.lower()] = team_id 
+
+    
+    return team_ids, team_name_map  # [team1_id, team2_id]
+    
+# TABLE 5: Officials + MatchOfficials links
+def process_officials(vars_dict, match_id):  # match_id from later process_matches()
+    """Create officials + match_official links (referees, umpires, etc.)"""
+    officials = vars_dict['officials']
+    
+    for role, names in officials.items():
+        names_list = names if isinstance(names, list) else [names]
+        
+        for name in names_list:
+            if not name:
+                continue
+                
+            # Check if official exists
+            row = db_get('SELECT id FROM Official WHERE name = ?', [name])
+            if row:
+                official_id = row[0]
+                console.print(f"      👨‍⚖️  Official exists: {name} → ID {official_id}")
+            else:
+                # Insert new official
+                official_id = db_run('INSERT INTO Official (name) VALUES (?)', [name])
+                console.print(f"      👨‍⚖️  NEW Official: {name} → ID {official_id}")
+            
+            # Link to match (check duplicate first)
+            link_row = db_get('''
+                SELECT id FROM MatchOfficial 
+                WHERE matchId = ? AND officialId = ? AND role = ?
+            ''', [match_id, official_id, role])
+            
+            if not link_row:
+                db_run('''
+                    INSERT INTO MatchOfficial (matchId, officialId, role) 
+                    VALUES (?, ?, ?)
+                ''', [match_id, official_id, role])
+                console.print(f"        🔗 {role}: {name} assigned to match {match_id}")
+
+def process_venues(vars_dict):
+    """Create venue + city (idempotent)"""
+    venue_name = vars_dict['venue']
+    city = vars_dict['city']
+    
+    if not venue_name:
+        return None
+    
+    # Check if venue exists
+    row = db_get('SELECT id FROM Venue WHERE name = ?', [venue_name])
+    if row:
+        venue_id = row[0]
+        console.print(f"    🏟️  Venue exists: {venue_name} → ID {venue_id}")
+        return venue_id
+    
+    # Insert new venue
+    venue_id = db_run('''
+        INSERT INTO Venue (name, city) 
+        VALUES (?, ?)
+    ''', [venue_name, city])
+    
+    console.print(f"    🏟️  NEW Venue: {venue_name}, {city} → ID {venue_id}")
+    return venue_id
+    
+def process_matches(vars_dict, season_id, season_year,team_ids, venue_id, team_name_map,args):
+    """Table 7: Matches - links everything"""
+    code = args.code or vars_dict['competition_code']
+    match_number = vars_dict['match_number']
+    match_id = f"{code}{season_year}{match_number:03d}"
+    stage_name = vars_dict.get('event_stage')  # Safe ✅
+    
+    
+    # Check exists
+    row = db_get('SELECT id FROM Match WHERE matchId = ?', [match_id])
+    if row:
+        console.print(f"    ⚔️ Match exists: {match_id} → ID {row[0]}")
+        return row[0]
+    
+    # Format date
+    match_date = vars_dict['match_date'][:10] if vars_dict['match_date'] else None
+    
+    # Team name mapping for toss/winner
+    teams_raw = vars_dict['teams']
+    team_name_map = {teams_raw[i].lower(): team_ids[i] for i in range(len(team_ids))}
+    
+    # Safe lookups
+    toss_winner_id = team_name_map.get(vars_dict['toss_winner'].lower()) if vars_dict.get('toss_winner') else None
+    winner_id = team_name_map.get(vars_dict['winner'].lower()) if vars_dict.get('winner') else None  # FIXED: ADD
+    
+    innings = vars_dict['innings']  # [{"super_over": true}, ...]
+    # Status logic
+    result = vars_dict.get('result')
+    reason = vars_dict.get('reason')
+    if result == 'tie' and has_super_over(innings):
+        status = 'completed'
+        method = 'superover'
+    elif result == 'no result':
+        if reason == 'rain':
+            status = 'rain_abandoned'
+        else:
+            status = 'no_result'
+    elif result == 'tie':
+        status = 'tie'
+    else:
+        status = 'completed'
+    
+    # Method normalization
+    method_raw = vars_dict.get('method')
+    if method_raw == 'D/L':
+        method = 'DLS'
+    else:
+        method = method_raw or 'normal'
+    
+    
+    match_row_id = db_run('''
+        INSERT INTO Match (matchId, seasonId, team1Id, team2Id, venueId, date, status, stage, tossWinnerId, tossDecision, 
+                           winnerTeamId, winByRuns, winByWickets, ballsPerOver, method)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', [match_id, season_id, team_ids[0], team_ids[1], venue_id,
+        match_date, status, stage_name, toss_winner_id, vars_dict['toss_decision'],
+        winner_id, vars_dict['win_by_runs'], vars_dict['win_by_wickets'],
+        vars_dict.get('balls_per_over', 6), method])
+    
+    console.print(f"    ⚔️ NEW Match: {match_id} → ID {match_row_id}")
+    return match_row_id
+    
+def process_players(vars_dict, match_row_id, season_id, team_ids, args):
+    """Table 5: Players + MatchPlayer + PlayerAlias (key_cricinfo priority)"""
+    players = vars_dict['players']  # {"KKR": ["SC Ganguly", ...], "RCB": [...]}
+    registry = vars_dict['registry_people']  # {"BB McCullum": "b8a55852"}
+    
+    # Load CSV data once per match
+    people_data = load_csv(BASE_DIR / 'players/people.csv')
+    cricket_players = load_csv(BASE_DIR / 'players/cricket-players.csv')
+    names_data = load_csv(BASE_DIR / 'players/names.csv')
+    
+    for team_name, player_names in players.items():
+        # Map team name to team_id
+        team_id = None
+        for raw_team in vars_dict['teams']:
+            if raw_team.lower() == team_name.lower():
+                team_id = team_ids[vars_dict['teams'].index(raw_team)]
+                break
+        
+        if not team_id:
+            console.print(f"    ⚠️  Team not found: {team_name}")
+            continue
+            
+        for player_name in player_names:
+            player = process_single_player(
+                player_name, match_row_id, team_id, registry, 
+                people_data, cricket_players, names_data
+            )
+
+def process_single_player(player_name, match_id, team_id, registry, people_data, cricket_players, names_data):
+    """Smart lookup: registry → create minimal player (CSV enrichment optional)"""
+    
+    identifier = registry.get(player_name)
+    player = None
+    
+    # 1. Check if player exists (key/registry/name)
+    if identifier:
+        people_row = next((row for row in people_data if row['identifier'] == identifier), None)
+        key_cricinfo = people_row['key_cricinfo'] if people_row else None
+        
+        if key_cricinfo:
+            row = db_get('SELECT id FROM Player WHERE keyCricinfo = ? OR registryId = ?', [key_cricinfo, identifier])
+            if row:
+                player = {'id': row[0]}
+                console.print(f"      🏏 Player exists: {player_name} → ID {row[0]}")
+    
+    if not player:
+        row = db_get('SELECT id FROM Player WHERE name = ?', [player_name])
+        if row:
+            player = {'id': row[0]}
+            console.print(f"      🏏 Player exists (name): {player_name} → ID {row[0]}")
+    
+    # 2. CREATE MINIMAL PLAYER (CSV optional)
+    if not player and identifier:
+        # Use player_name as DEFAULT - never NULL
+        player_data = {
+            'name': player_name,  # 👈 ALWAYS VALID
+            'keyCricinfo': None,
+            'registryId': identifier,
+            'country': None,
+            'role': None,
+            'battingStyle': None,
+            'bowlingStyle': None,
+            'status': 'active',
+            'dead': False
+        }
+        
+        # OPTIONAL: Try CSV enrichment
+        people_row = next((row for row in people_data if row['identifier'] == identifier), None)
+        if people_row:
+            player_data['keyCricinfo'] = people_row['key_cricinfo']
+            key_cricinfo = people_row['key_cricinfo']
+            cricket_row = next((row for row in cricket_players if row['ID'] == key_cricinfo), None)
+            if cricket_row:
+                player_data.update({
+                    'name': cricket_row.get('NAME', player_name),  # Fallback to player_name
+                    'country': cricket_row.get('COUNTRY'),
+                    'role': cricket_row.get('Playing role'),
+                    'battingStyle': cricket_row.get('Batting style'),
+                    'bowlingStyle': cricket_row.get('Bowling style'),
+                    'status': 'inactive' if cricket_row.get('Died') else 'active',
+                    'dead': bool(cricket_row.get('Died'))
+                })
+        
+        # INSERT - guaranteed valid data
+        db_run('''
+            INSERT OR IGNORE INTO Player (name, country, role, battingStyle, bowlingStyle, 
+                                        keyCricinfo, registryId, status, dead)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', [player_data['name'], player_data['country'], player_data['role'],
+              player_data['battingStyle'], player_data['bowlingStyle'], player_data['keyCricinfo'],
+              player_data['registryId'], player_data['status'], player_data['dead']])
+        
+        # Get REAL ID
+        row = db_get('SELECT id FROM Player WHERE registryId = ?', [identifier])
+        if row:
+            player_id = row[0]
+            console.print(f"      🏏 Player created: {player_name} → ID {player_id}")
+            player = {'id': player_id}
+            
+            # 👈 NEW: Create aliases using MAIN NAME from people_data
+            main_name = player_data['name']  # 👈 YOUR calculated main name!
+            process_player_aliases(identifier, player_id, main_name, names_data)
+        else:
+            console.print(f"      ❌ Player still failed: {player_name}")
+    
+    # 3. MatchPlayer link
+    if player and player.get('id'):
+        db_run('INSERT OR IGNORE INTO MatchPlayer (matchId, teamId, playerId) VALUES (?, ?, ?)',
+               [match_id, team_id, player['id']])
+        console.print(f"        🔗 MatchPlayer: {player_name}")
+    
+    return player
+
+def process_player_aliases(identifier, player_id, main_name, names_data):
+    """
+    names.csv → ALL entries = ALIASES (main_name already in Player.name)
+    """
+    if not player_id or not identifier:
+        return
+    
+    # 👈 ALL names.csv entries for this identifier = ALIASES
+    aliases = []
+    for row in names_data:
+        if row['identifier'] == identifier:
+            aliases.append(row['name'])
+    
+    # Insert ALL aliases (main_name already stored in Player.name)
+    for alias in aliases:
+        if len(alias) >= 2:
+            existing = db_get('''
+                SELECT id FROM PlayerAlias 
+                WHERE playerId = ? AND alias = ?
+            ''', [player_id, alias])
+            
+            if not existing:
+                db_run('INSERT INTO PlayerAlias (playerId, alias) VALUES (?, ?)',
+                      [player_id, alias])
+                console.print(f"        👤 Alias: '{alias}' → P{player_id}")
+    
+# ADD THIS MAIN DELIVERY PROCESSOR (after process_players)
+def process_deliveries(vars_dict, match_row_id, team_ids, team_name_map, registry):
+    """Process innings → overs → deliveries → wickets (Prisma Schema Compatible)"""
+    innings = vars_dict['innings']
+    total_deliveries = 0
+    
+    console.print(f"      🎾 Processing {len(innings)} innings...")
+    
+    for i, inning in enumerate(innings):
+        inning_num = i + 1
+        overs = inning.get('overs', [])
+        inning_deliveries = 0
+        
+        for over_index, over_obj in enumerate(overs):
+            # ✅ FIXED: Safe over number extraction
+            over_value = over_obj.get('over', 0)
+            over_num = int(str(over_value).split('.')[0])
+            
+            legal_ball_counter = 0  # Per-over reset
+            current_legal_ball = 0
+            over_ball_counter = 0
+            
+            for delivery_index, delivery in enumerate(over_obj.get('deliveries', [])):
+                total_deliveries += 1
+                inning_deliveries += 1
+                over_ball_counter += 1
+                
+                # PLAYERS (Prisma relations)
+                batter_id = get_player_by_registry(registry.get(delivery.get('batter')))
+                bowler_id = get_player_by_registry(registry.get(delivery.get('bowler')))
+                non_striker_id = get_player_by_registry(registry.get(delivery.get('non_striker')))
+                
+                # RUNS + EXTRAS
+                runs_data = delivery.get('runs', {})
+                runs_batter = runs_data.get('batter', 0)
+                runs_extras = runs_data.get('extras', 0)
+                extras_obj = delivery.get('extras', {})
+                extras_type_id = get_extras_type_id(extras_obj)
+                is_legal_delivery = not is_illegal_extra(extras_obj)
+                
+                # 🎯 TWO COUNTERS (both needed!)
+                over_ball_counter += 1      # 1st ball, 2nd ball, 3rd ball... (ALL balls)
+                if is_legal_delivery:
+                    legal_ball_counter += 1  # 1st legal, 2nd legal... (LEGAL only)
+                
+                # ✅ FIXED: Prisma Schema EXACT columns (NO id, camelCase)
+                delivery_db_id = db_run("""
+                    INSERT OR IGNORE INTO Delivery (
+                        matchId, inning, over, ball, legalBall, batterId, bowlerId, nonStrikerId,
+                        runsBatter, runsExtras, extrasTypeId, legalDelivery
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, [
+                    match_row_id, inning_num, over_num, over_ball_counter,legal_ball_counter,
+                    batter_id, bowler_id, non_striker_id,
+                    runs_batter, runs_extras, extras_type_id,
+                    1 if is_legal_delivery else 0  # Boolean → INTEGER (SQLite)
+                ])
+                
+                wickets = delivery.get('wickets', [])
+                if wickets and delivery_db_id:
+                    process_wickets(wickets, delivery_db_id, match_row_id, registry)
+        
+        process_innings_summary(match_row_id, inning_num,vars_dict)
+        console.print(f"        📊 Inning {inning_num}: {inning_deliveries} deliveries")
+    
+    console.print(f"        🎾 [bold green]{total_deliveries} total deliveries processed[/bold green]")
+    
+
+def load_csv(csv_path):
+    """Load CSV to list of dicts"""
+    if not csv_path.exists():
+        return []
+    return [dict(row) for row in csv.DictReader(csv_path.open())]
+
+# 1. Universal player lookup by registry ID (⚡ FAST)
+def get_player_by_registry(registry_id):
+    """Fast Player lookup by registryId"""
+    if not registry_id:
+        return None
+    row = db_get('SELECT id FROM Player WHERE registryId = ?', [registry_id])
+    return row[0] if row else None
+
+# ADD THESE 4 FUNCTIONS
+def process_innings_summary(match_id, inning_num, vars_dict):
+    balls_per_over = vars_dict.get('balls_per_over', 6)  # Dynamic T20/ODI
+    
+    cur = db.cursor()
+    cur.execute("""
+        SELECT 
+            COALESCE(SUM(runsBatter + runsExtras), 0) as runs,
+            COUNT(CASE WHEN w.id IS NOT NULL THEN 1 END) as wickets,
+            COUNT(CASE WHEN legalDelivery=1 THEN 1 END) as legal_balls
+        FROM Delivery d
+        LEFT JOIN Wicket w ON d.id = w.deliveryId
+        WHERE d.matchId = ? AND d.inning = ?
+    """, [match_id, inning_num])
+    
+    row = cur.fetchone()
+    if row[0] > 0:
+        legal_balls = row[2] or 0
+        
+        # 👈 YOUR GENIUS FORMULA - Store as STRING "15.1"
+        overs_display = f"{legal_balls // balls_per_over}.{legal_balls % balls_per_over}"
+        
+        targets = vars_dict.get('targets', {})
+        target_runs = targets.get(inning_num, {}).get('runs')
+        target_overs = targets.get(inning_num, {}).get('overs')
+        
+        db_run("""
+            INSERT OR REPLACE INTO InningsSummary 
+            (matchId, inning, runs, wickets, overs, targetRuns, targetOvers)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, [match_id, inning_num, row[0], row[1] or 0, overs_display, target_runs, target_overs])
+
+def get_extras_type_id(extras_obj):
+    """{'wides': 1} → extrasTypeId (NULL safe)"""
+    if not extras_obj:
+        return None
+    for extra_name in extras_obj:
+        row = db_get('SELECT id FROM ExtrasType WHERE name = ?', [extra_name.lower()])
+        if row:
+            return row[0]
+    return None
+
+def is_illegal_extra(extras_obj):
+    """wides/noballs = illegal (resets ball count)"""
+    if not extras_obj:
+        return False
+    illegal_types = ['wides', 'noballs']
+    return any(k.lower() in illegal_types for k in extras_obj)
+
+def process_wickets(wickets, delivery_db_id, match_row_id, registry):
+    """delivery_db_id (INT) → Wicket (bowlerId + fielders) - Prisma Schema"""
+    for wicket_index, wicket in enumerate(wickets):
+        player_out_name = wicket.get('player_out')
+        if not player_out_name:
+            continue
+            
+        # 👈 Player OUT
+        out_identifier = registry.get(player_out_name)
+        player_out_id = get_player_by_registry(out_identifier) if out_identifier else None
+        
+        if not player_out_id or not delivery_db_id:
+            console.print(f"        ⚠️  Missing player/delivery: {player_out_name}")
+            continue
+        
+        # 👈 BOWLER CREDIT (always same as delivery.bowlerId)
+        bowler_id = get_player_by_registry(registry.get(wicket.get('bowler')))
+        
+        wicket_kind = wicket.get('kind', '')
+        
+        # 1. INSERT Wicket (Prisma: deliveryId=INT, bowlerId=INT)
+        wicket_db_id = db_run("""
+            INSERT INTO Wicket (deliveryId, matchId, playerOutId, bowlerId, kind)
+            VALUES (?, ?, ?, ?, ?)
+        """, [delivery_db_id, match_row_id, player_out_id, bowler_id, wicket_kind])
+        
+        console.print(f"        🏏 Wicket: {player_out_name} ({wicket_kind}) → W{wicket_db_id}")
+        
+        # 2. 👈 FIELDERS (caught, run out, stumped)
+        fielders = wicket.get('fielders', [])
+        for fielder_name_obj in fielders:
+            fielder_name = fielder_name_obj if isinstance(fielder_name_obj, str) else fielder_name_obj.get('name', '')
+            if not fielder_name:
+                continue
+                
+            fielder_identifier = registry.get(fielder_name)
+            fielder_id = get_player_by_registry(fielder_identifier) if fielder_identifier else None
+            
+            if fielder_id and wicket_db_id:
+                db_run("""
+                    INSERT OR IGNORE INTO WicketFielder (wicketId, fielderId)
+                    VALUES (?, ?)
+                """, [wicket_db_id, fielder_id])
+                console.print(f"          👐 {wicket_kind}: {fielder_name} → F{fielder_id}")
+
+def db_get_one(sql, params=()):
+    """Get single value (last_insert_rowid)"""
+    cur = db.cursor()
+    cur.execute(sql, params)
+    row = cur.fetchone()
+    return row[0] if row else None
+
+# 2. Ultra-simple awards processing
+def process_awards(vars_dict, match_id, season_id):
+    """Player of Match - direct registry lookup (no CSV needed)"""
+    pom_names = vars_dict.get('player_of_match', [])
+    if not isinstance(pom_names, list):
+        pom_names = [pom_names]
+    
+    registry = vars_dict['registry_people']
+    
+    for player_name in pom_names:
+        if not player_name:
+            continue
+            
+        # registry["BB McCullum"] → "b8a55852" → Player.registryId → Player.id
+        identifier = registry.get(player_name)
+        if identifier:
+            player_id = get_player_by_registry(identifier)
+            if player_id:
+                db_run('''
+                    INSERT OR IGNORE INTO Award (matchId, seasonId, playerId, type)
+                    VALUES (?, ?, ?, 'player_of_match')
+                ''', [match_id, season_id, player_id])
+                console.print(f"      🏆 POM: {player_name} → P{player_id}")
+            else:
+                console.print(f"      ⚠️  POM missing: {player_name} (registry: {identifier})")
+        else:
+            console.print(f"      ⚠️  No registry for POM: {player_name}")
+
+# 3. Bonus: Same pattern for deliveries (future)
+def get_players_from_delivery(delivery):
+    """For ball-by-ball processing"""
+    batter_id = get_player_by_registry(delivery.get('batter')) if delivery.get('batter') else None
+    bowler_id = get_player_by_registry(delivery.get('bowler')) if delivery.get('bowler') else None
+    return batter_id, bowler_id
+
+def main():
+    parser = argparse.ArgumentParser(description="Bulk JSON → SQLite")
+    parser.add_argument('input', help="Files: IPL//336037.json,1254105.json")
+    parser.add_argument('--code', help="Competition code override")
+    parser.add_argument('--format', help="Match format override") 
+    parser.add_argument('--season', help="Season override")
+    parser.add_argument('--category', help="Category override (international/league/domestic)")  # ← NEW
+    parser.add_argument('--team-type', dest='team_type', help="Team type override (international/club)")  # ← NEW
+    args = parser.parse_args()
+    
+    files = parse_cli_files(args.input)
+    console.print(f"📁 Loading {len(files)} files")
+    
+    for file_path in files:
+        console.print(f"🏏 [bold cyan]Processing {file_path.name}[/bold cyan]")
+        console.print("=" * 60)
+        
+        # 1. Load + Extract
+        with open(file_path) as f:
+            json_data = json.load(f)
+        vars_dict = extract_match_vars(json_data)
+        vars_dict['cli_category'] = args.category  # ← Pass to vars
+        
+        # 2. Competition → Season → Teams
+        comp_id = process_competitions(vars_dict, args)
+        season_year = args.season or vars_dict['season_year']
+        season_id = process_seasons(comp_id, season_year, args)
+        team_ids, team_name_map = process_teams(vars_dict, season_id, args)
+        
+        # 3. Venue → Match
+        venue_id = process_venues(vars_dict)
+        match_row_id = process_matches(vars_dict, season_id,season_year, team_ids, venue_id, team_name_map,args)
+        
+        # 4. Players → Awards → OFFICIALS → DELIVERIES ⚡
+        process_players(vars_dict, match_row_id, season_id, team_ids, args) 
+        process_awards(vars_dict, match_row_id, season_id)    
+        process_officials(vars_dict, match_row_id)
+        
+        # 🔥 NEW: DELIVERIES (after players for registry lookup)
+        process_deliveries(vars_dict, match_row_id, team_ids, team_name_map, vars_dict['registry_people'])
+        
+        
+        
+        
+         
+        console.print(f"✅ [bold]{file_path.name}[/bold]: C[{comp_id}]→S[{season_id}]→T[{team_ids}]→V[{venue_id}]→M[{match_row_id}]")
+        console.print(f"✅ [bold green]Match {match_row_id} COMPLETE![/bold green]")
+
+
+if __name__ == '__main__':
+    try:
+        main()
+        db.commit()
+        db.close()
+    except KeyboardInterrupt:
+        console.print("⚠️  Interrupted - rolling back...")
+        db.rollback()
+        db.close()

@@ -1,0 +1,23 @@
+[
+  {
+    "name": "IPL",
+    "emoji": "🏏",
+    "seasons": 17,
+    "matches": 1247,
+    "years": "2008-2026"
+  },
+  {
+    "name": "WPL", 
+    "emoji": "🏏",
+    "seasons": 3,
+    "matches": 68,
+    "years": "2023-2026"
+  },
+  {
+    "name": "BBL",
+    "emoji": "🏏", 
+    "seasons": 14,
+    "matches": 1156,
+    "years": "2011-2026"
+  }
+]

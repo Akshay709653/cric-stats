@@ -1,0 +1,45 @@
+{
+  "meta": {
+    "data_version": "1.0.0",
+    "created": "2026-01-08",
+    "revision": 1
+  },
+  "info": {
+    "balls_per_over": 6,
+    "city": "Kolkata",
+    "dates": ["2015-04-26"],
+    "event": {
+      "match_number": 25,
+      "name": "Indian Premier League"
+    },
+    "gender": "male",
+    "match_type": "T20",
+    "officials": {
+      "umpires": [],
+      "tv_umpires": [],
+      "reserve_umpires": [],
+      "match_referees": []
+    },
+    "outcome": {
+        "result": "no result",
+        "reason": "rain"
+    },
+    "overs": null,
+    "player_of_match": null,
+    "players": {},
+    "registry": {
+        "people": {}
+    },
+    "season": 2015,
+    "team_type": "club",
+    "teams": [
+      "Kolkata Knight Riders",
+      "Rajasthan Royals"
+      ],
+    "toss": {
+      "decision": "no toss"
+    },
+    "venue": "Eden Gardens"
+  },
+    "innings": []
+  }
